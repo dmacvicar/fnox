@@ -39,13 +39,13 @@ The command's HTTP client must honor those proxy and CA settings. fnox exits wit
 
 - **`--sandbox`** — Run the command in an OS sandbox whose only way out is the proxy
 
-  Also enabled by `sandbox = true` in `[proxy]`. Needs `bwrap` (or, with `--sandbox-backend landlock`, Linux 6.12 or later) on Linux, or `sandbox-exec` on macOS, and fails instead of running unsandboxed.
+  Also enabled by `sandbox = true` in `[proxy]`. Needs `bwrap` (or, with `--sandbox-backend`, Linux 6.12 or later or `syd`) on Linux, or `sandbox-exec` on macOS, and fails instead of running unsandboxed.
 
 - **`--sandbox-backend <SANDBOX_BACKEND>`** — Which Linux sandbox to use; implies `--sandbox`
 
-  `bwrap` (the default) needs unprivileged user namespaces. `landlock` works without them, as in a Docker container with the default seccomp profile, needs Linux 6.12 or later, and keeps the working directory read-only. Overrides `sandbox_backend` in `[proxy]`; ignored on macOS.
+  `bwrap` (the default) needs unprivileged user namespaces. `landlock` works without them, as in a Docker container with the default seccomp profile, needs Linux 6.12 or later, and keeps the working directory read-only. `syd` works without them too and keeps the working directory writable, but needs the `syd` program. Overrides `sandbox_backend` in `[proxy]`; ignored on macOS.
 
-  **Choices:** `bwrap`, `landlock`
+  **Choices:** `bwrap`, `landlock`, `syd`
 
 - **`-h --help`** — Print help
 

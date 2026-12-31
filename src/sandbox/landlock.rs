@@ -30,12 +30,12 @@
 
 use crate::error::{FnoxError, Result};
 use crate::sandbox::SandboxPolicy;
-use crate::sandbox::processes::{children, children_by_parent, is_gone};
+use crate::sandbox::private_dir::PrivateDir;
+use crate::sandbox::processes::{adopt_orphans, stdio_terminals};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd,
     Ruleset, RulesetAttr, RulesetCreatedAttr, Scope,
 };
-use std::ffi::OsString;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -74,8 +74,7 @@ const AUDIT_ARCH: u32 = 0xC000_00B7;
 
 /// A sandbox that has been checked to work on this machine.
 pub struct Confinement {
-    /// Holds the command's temporary directory and a copy of the proxy's CA.
-    dir: tempfile::TempDir,
+    dir: PrivateDir,
     ruleset: OwnedFd,
     filter: Vec<libc::sock_filter>,
     /// Ports on 127.0.0.1 the command may connect to besides the proxy's.
@@ -97,15 +96,7 @@ impl Confinement {
             ));
         }
         check_writable(policy)?;
-        let dir = tempfile::Builder::new()
-            .prefix("fnox-sandbox-")
-            .tempdir()
-            .map_err(|error| {
-                FnoxError::Config(format!("failed to create the sandbox directory: {error}"))
-            })?;
-        std::fs::create_dir(dir.path().join("tmp")).map_err(|error| {
-            FnoxError::Config(format!("failed to create the sandbox directory: {error}"))
-        })?;
+        let dir = PrivateDir::new()?;
         let ruleset = ruleset(policy, dir.path())?;
         let confinement = Self {
             dir,
@@ -117,28 +108,9 @@ impl Confinement {
         Ok(confinement)
     }
 
-    /// The temporary directory the command may write.
-    pub fn temp_dir(&self) -> PathBuf {
-        self.dir.path().join("tmp")
-    }
-
-    /// Copies the proxy's CA bundle to where the command can read it.
-    pub fn place_ca(&self, ca: &Path) -> Result<PathBuf> {
-        let target = self.dir.path().join("ca.pem");
-        std::fs::copy(ca, &target).map_err(|error| {
-            FnoxError::Config(format!(
-                "failed to copy the proxy CA into the sandbox: {error}"
-            ))
-        })?;
-        Ok(target)
-    }
-
-    /// The variables that point the command at its temporary directory.
-    pub fn env(&self) -> Vec<(String, OsString)> {
-        let temp = self.temp_dir().into_os_string();
-        ["TMPDIR", "TMP", "TEMP"]
-            .map(|key| (key.to_string(), temp.clone()))
-            .into()
+    /// The command's own directory.
+    pub fn dir(&self) -> &PrivateDir {
+        &self.dir
     }
 
     /// Confines `command` when it is spawned, and answers its connections
@@ -148,13 +120,11 @@ impl Confinement {
         // A process the command leaves behind is handed to fnox rather than
         // to init, so fnox can still read its connect() address (which Yama
         // allows only to an ancestor) and stop it when the command exits.
-        // SAFETY: prctl takes only integer arguments.
-        if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } < 0 {
-            return Err(FnoxError::Config(format!(
-                "the landlock sandbox could not make fnox a subreaper: {}",
-                io::Error::last_os_error()
-            )));
-        }
+        adopt_orphans().map_err(|error| {
+            FnoxError::Config(format!(
+                "the landlock sandbox could not make fnox a subreaper: {error}"
+            ))
+        })?;
         let (ours, theirs) = channel()?;
         let ruleset = self.ruleset.as_raw_fd();
         let filter = self.filter.clone();
@@ -335,18 +305,6 @@ fn check_writable(policy: &SandboxPolicy) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// The terminals on fnox's standard input, output and error, which the
-/// command inherits. It can use them through the descriptors anyway; the
-/// grant lets it reopen them, as `/dev/stderr` does.
-fn stdio_terminals() -> Vec<PathBuf> {
-    (0..3)
-        // SAFETY: isatty only inspects the descriptor.
-        .filter(|fd| unsafe { libc::isatty(*fd) } == 1)
-        .filter_map(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).ok())
-        .filter(|path| path.starts_with("/dev/"))
-        .collect()
 }
 
 /// The paths the command may read files beneath: everything except the
@@ -1259,97 +1217,6 @@ fn file_flags(tid: libc::pid_t, fd: RawFd) -> io::Result<i32> {
         .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))
 }
 
-/// Kills what the command left behind. Its processes, which have one more
-/// seccomp filter than fnox, are handed to fnox when their parent exits, so
-/// each round kills the processes the last round's left fnox. Gives up after
-/// [`STOP_TIMEOUT`] and returns how many are still there, or an error if
-/// fnox could not look for them.
-pub fn stop_remaining() -> io::Result<usize> {
-    // SAFETY: getpid takes no arguments.
-    let me = unsafe { libc::getpid() };
-    let own = seccomp_filters(me)?;
-    let sandboxed = |pids: Vec<libc::pid_t>| -> io::Result<Vec<libc::pid_t>> {
-        let mut stragglers = Vec::new();
-        for pid in pids {
-            match seccomp_filters(pid) {
-                Ok(filters) if filters > own => stragglers.push(pid),
-                Ok(_) => {}
-                // A process that is gone by now has nothing left to stop.
-                Err(error) if is_gone(&error) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(stragglers)
-    };
-    // `children` files can leave out a child while another one exits, so
-    // an empty answer from them is checked against two walks of `/proc`,
-    // which lists processes by PID whatever exits meanwhile. The second
-    // walk finds a process handed to fnox during the first.
-    let confirmed = || -> io::Result<Vec<libc::pid_t>> {
-        for _ in 0..2 {
-            let stragglers = sandboxed(children_by_parent(me)?)?;
-            if !stragglers.is_empty() {
-                return Ok(stragglers);
-            }
-        }
-        Ok(Vec::new())
-    };
-    let scan = || -> io::Result<Vec<libc::pid_t>> {
-        let stragglers = sandboxed(children(me)?)?;
-        if stragglers.is_empty() {
-            confirmed()
-        } else {
-            Ok(stragglers)
-        }
-    };
-    let deadline = std::time::Instant::now() + STOP_TIMEOUT;
-    loop {
-        let stragglers = scan()?;
-        if stragglers.is_empty() {
-            return Ok(0);
-        }
-        let mut remaining = 0;
-        for &pid in &stragglers {
-            // SAFETY: both take integers; `pid` is fnox's own child, so it
-            // cannot be reused until it is waited for here. WNOHANG keeps a
-            // process stuck in the kernel from holding fnox past the deadline.
-            let reaped = unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG)
-            };
-            if reaped == 0 {
-                remaining += 1;
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            // Every process found this round was killed; any found now are
-            // ones that were just handed to fnox.
-            return if remaining > 0 {
-                Ok(remaining)
-            } else {
-                Ok(scan()?.len())
-            };
-        }
-        if remaining > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-}
-
-/// How long fnox keeps stopping processes the command left behind.
-const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// The number of seccomp filters on `pid`. `/proc` files are read as bytes,
-/// because the process name in them need not be UTF-8.
-fn seccomp_filters(pid: libc::pid_t) -> io::Result<u32> {
-    let status = std::fs::read(format!("/proc/{pid}/status"))?;
-    status
-        .split(|&byte| byte == b'\n')
-        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"))
-        .and_then(|count| std::str::from_utf8(count).ok()?.trim().parse().ok())
-        .ok_or_else(|| io::Error::other(format!("/proc/{pid}/status has no Seccomp_filters")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1440,7 +1307,7 @@ mod tests {
             // SAFETY: a successful call returns a descriptor that is ours.
             let _listener =
                 (listener >= 0).then(|| unsafe { OwnedFd::from_raw_fd(listener as RawFd) });
-            let dir = tempfile::tempdir().unwrap();
+            let dir = PrivateDir::new().unwrap();
             let ruleset = Ruleset::default()
                 .handle_access(AccessFs::from_all(LANDLOCK_ABI))
                 .and_then(|ruleset| ruleset.create())

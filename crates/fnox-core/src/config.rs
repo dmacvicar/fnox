@@ -937,7 +937,7 @@ pub struct ProxyConfig {
 
     /// Run the command under `fnox proxy run` in an OS sandbox that leaves the
     /// proxy as its only way out and hides fnox's own credentials. Needs
-    /// `bwrap` on Linux or `sandbox-exec` on macOS; `fnox proxy run` refuses
+    /// `bwrap` on Linux (or another `sandbox_backend`) or `sandbox-exec` on macOS; `fnox proxy run` refuses
     /// to start without them rather than run unsandboxed.
     #[serde(default)]
     pub sandbox: bool,
@@ -945,8 +945,10 @@ pub struct ProxyConfig {
     /// Which sandbox Linux uses: `bwrap` (the default) or `landlock`, for
     /// machines that forbid the user namespaces `bwrap` needs, such as Docker
     /// containers with the default seccomp profile. The `landlock` sandbox
-    /// leaves the working directory read-only. macOS always uses
-    /// `sandbox-exec` and ignores this setting.
+    /// leaves the working directory read-only. `syd` needs no
+    /// user namespaces either and keeps the working directory writable, but
+    /// needs the `syd` program. macOS always uses `sandbox-exec` and ignores
+    /// this setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_backend: Option<SandboxBackend>,
 
@@ -988,7 +990,8 @@ pub struct ProxyConfig {
     /// this on a loopback interface of its own. On macOS it also lets the
     /// command connect to every service on this machine, and `sandbox-exec`
     /// cannot stop other machines from connecting to what it listens on. The
-    /// `landlock` sandbox does not support it.
+    /// `landlock` sandbox does not support it. The `syd` sandbox lets the
+    /// command connect only to ports it listens on itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandbox_allow_loopback: bool,
 
@@ -1057,6 +1060,10 @@ pub enum SandboxBackend {
     /// the command's connections itself and refuses all but the proxy. Needs
     /// Landlock ABI 6 (Linux 6.12) on x86_64 or aarch64.
     Landlock,
+    /// The installed Syd checks each of the command's system
+    /// calls, with no namespaces. The working directory stays writable. Needs
+    /// `syd` on PATH and Linux 5.19.
+    Syd,
 }
 
 /// Behavior for destinations not covered by a proxy rule.

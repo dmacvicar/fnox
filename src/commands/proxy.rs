@@ -216,7 +216,7 @@ struct ProxyRunCommand {
     /// Run the command in an OS sandbox whose only way out is the proxy
     ///
     /// Also enabled by `sandbox = true` in `[proxy]`. Needs `bwrap` (or, with
-    /// `--sandbox-backend landlock`, Linux 6.12 or later) on Linux, or
+    /// `--sandbox-backend`, Linux 6.12 or later or `syd`) on Linux, or
     /// `sandbox-exec` on macOS, and fails instead of running unsandboxed.
     #[usage(long)]
     sandbox: bool,
@@ -226,7 +226,9 @@ struct ProxyRunCommand {
     /// `bwrap` (the default) needs unprivileged user namespaces. `landlock`
     /// works without them, as in a Docker container with the default seccomp
     /// profile, needs Linux 6.12 or later, and keeps the working directory
-    /// read-only. Overrides `sandbox_backend` in `[proxy]`; ignored on macOS.
+    /// read-only. `syd` works without them too and keeps the
+    /// working directory writable, but needs the `syd` program. Overrides
+    /// `sandbox_backend` in `[proxy]`; ignored on macOS.
     #[usage(long, value_enum)]
     sandbox_backend: Option<SandboxBackend>,
 

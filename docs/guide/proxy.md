@@ -413,6 +413,7 @@ How unlisted paths look differs by sandbox:
 
 - **`bwrap`** builds a filesystem out of the readable paths alone, so everything else doesn't exist. A path that only reaches a listed one through an unlisted directory, such as `unlisted/../listed`, doesn't resolve either.
 - **`landlock`** and **macOS** leave unlisted paths in place but deny reading or listing them. The command can still find out whether a path exists.
+- **`syd`** also leaves them in place, and denies looking them up as well.
 
 ### The macOS Keychain
 
@@ -471,6 +472,7 @@ What the settings do differs by sandbox:
 | `bwrap`    | Has no effect: the command already has a loopback interface of its own, which nothing outside the sandbox can reach. | fnox forwards each port into the sandbox. Ports below 1024 and `18099`, which the proxy uses there, are refused, and the command can't listen on a forwarded port. |
 | macOS      | The command can listen on any port, and **connect to every service on this machine**.                                | The command can connect to those ports on any of this machine's addresses.                                                                                         |
 | `landlock` | Not supported: fnox exits with an error.                                                                             | The command can connect to those ports on `127.0.0.1`.                                                                                                             |
+| `syd`      | The command can listen on `127.0.0.1` and `::1`, and connect only to ports it listens on itself.                     | The command can connect to those ports on `127.0.0.1`.                                                                                                             |
 
 On macOS, `sandbox-exec` can't tell the command's own servers from anyone else's, so allowing one allows all. It also can't limit who connects to the command: **other machines on your network can connect to a port the command listens on** and exchange data with it, unless a firewall stops them. Turn `sandbox_allow_loopback` on there only if you accept both.
 
@@ -480,10 +482,11 @@ On macOS, `sandbox-exec` can't tell the command's own servers from anyone else's
 | ------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Linux                                 | [`bwrap`](https://github.com/containers/bubblewrap) and user namespaces | The command runs in new network, PID, and IPC namespaces. A small forwarder, `fnox sandbox-bridge`, exposes the proxy on `127.0.0.1` inside the sandbox.                              |
 | Linux, `sandbox_backend = "landlock"` | Linux 6.12 or later on x86_64 or aarch64                                | Landlock limits files, and a seccomp filter hands every connection to fnox. See [without user namespaces](#without-user-namespaces).                                                  |
+| Linux, `sandbox_backend = "syd"`      | [`syd`](https://man.exherbo.org/syd.1.html) and Linux 5.19 or later     | Syd checks each of the command's system calls against rules that fnox writes. See [with Syd](#with-syd).                                                                              |
 | macOS                                 | `/usr/bin/sandbox-exec`                                                 | A generated seatbelt profile allows network access only to the proxy's loopback port and any [local ports](#local-ports), blocks launching apps with `open`, and blocks the Keychain. |
 | Windows                               | not supported                                                           | `--sandbox` is an error.                                                                                                                                                              |
 
-fnox never falls back to running unsandboxed: if the tool is missing or the machine forbids user namespaces, `fnox proxy run` exits before it resolves any secret. Some distributions restrict unprivileged user namespaces (Ubuntu 24.04 does by default through AppArmor); allow `bwrap` there, relax the restriction, or use the `landlock` backend.
+fnox never falls back to running unsandboxed: if the tool is missing or the machine forbids user namespaces, `fnox proxy run` exits before it resolves any secret. Some distributions restrict unprivileged user namespaces (Ubuntu 24.04 does by default through AppArmor); allow `bwrap` there, relax the restriction, or use the `landlock` or `syd` backend.
 
 ### Without user namespaces
 
@@ -515,6 +518,29 @@ It differs from `bwrap` in a few ways:
 
 Like `bwrap`, it fails before any secret is resolved if the kernel can't run it.
 
+### With Syd
+
+The `syd` backend needs no user namespaces either, and unlike `landlock` it lets the command write the working directory. It needs [Syd](https://man.exherbo.org/syd.1.html) installed as `syd`, and Linux 5.19 or later:
+
+```toml
+[proxy]
+sandbox = true
+sandbox_backend = "syd"
+```
+
+Or for one run: `fnox proxy run --sandbox-backend syd -- node agent.js`. fnox writes the rules for Syd 3.60, tries them on a throwaway command, and exits before it resolves any secret if Syd is missing, can't start, or rejects one. It removes `SYD_*` variables from the command's environment, so they can't change the sandbox.
+
+It differs from `bwrap` in a few ways:
+
+- **The command can commit.** Only `.git` hooks and config are read-only, not the whole `.git` directory, so the command can also rewrite or delete local branches. It can't create repositories outside its temporary directory: `git init`, `git clone`, `git submodule add` and `git worktree add` fail. In a linked worktree, commits fail unless `sandbox_allow_write` lists the main repository.
+- **Git directories under other names aren't protected.** The command can create a bare repository, and git may read config from it if you run git there. `git config --global safe.bareRepository explicit` prevents that.
+- **`/tmp` is hidden, not empty.** The command gets a private temporary directory through `TMPDIR`, `TMP`, and `TEMP`. Programs that write to `/tmp` whatever those say fail.
+- **The command can't open new terminals,** as with [`landlock`](#without-user-namespaces).
+- **Names with special characters are refused.** fnox exits with an error if the working directory, or another path the command may use, has one of `* ? [ ] { } \ $` in its name.
+- **It can't run inside another sandbox that uses the seccomp listener,** which includes Syd itself and fnox's `landlock` backend.
+
+As with `landlock`, only standard input, output, and error are passed on, and fnox stops processes that the command leaves behind.
+
 ### Limits
 
 - The sandbox starts a new session on Linux so the command can't inject keystrokes into your terminal. Interactive programs still read and write the terminal, but Ctrl-C reaches fnox rather than the command, and fnox stops it.
@@ -529,11 +555,11 @@ You can edit `fnox.toml` and other hidden files while a sandboxed command runs. 
 
 - **Linux `bwrap`** hides a file by mounting over it, and Linux drops that mount when the file is replaced. fnox watches for this and hides the new file, usually within a few milliseconds. It also makes a replaced `.git` read-only again, and if a hidden file is removed from a directory the command can write, puts an empty placeholder there after a second. If fnox can't protect a path, such as when a symlink replaced the file or the kernel is older than Linux 5.12, it stops the command. It also does that when the file's whole directory is removed for more than a second, as the command could otherwise create both, so switch to a branch without that directory only between runs.
 - **Linux `landlock`** never gives the command access to a new file that takes a hidden file's place. A file that the command could already read stays readable if you rename it over a hidden one.
-- **macOS** blocks the path, whatever file is there.
+- **Linux `syd`** and **macOS** block the path, whatever file is there.
 
 With `bwrap`, a command that keeps trying to open the file can succeed in the moment before fnox hides it again. It can then read the new contents, or change them, and a file it managed to open stays open to it. The temporary and backup copies that some programs write next to a file, under another name, aren't hidden at all, with `bwrap` or on macOS. If you don't trust the command that far, change `fnox.toml` with `fnox set`, stop the command before you edit the files, or use the `landlock` backend. For a secret with a [`source` file](/guide/config-files#source-files), `fnox set` replaces that file, so its new contents are exposed for that moment too; they are ciphertext if the secret's provider encrypts.
 
-The paths the sandbox hides stay hidden if they don't exist yet when the command starts, such as a `~/.netrc` that `heroku login` creates in another terminal. macOS blocks the path, and `landlock` never gives the command access to the new file. `bwrap` hides it once it appears, usually within a few milliseconds, and leaves no placeholder in your home directory. As with a replaced file, the command can read it in the moment before that, and fnox stops the command if the path, or a directory on the way to it, is created as a symlink, as some dotfile managers do.
+The paths the sandbox hides stay hidden if they don't exist yet when the command starts, such as a `~/.netrc` that `heroku login` creates in another terminal. macOS and `syd` block the path, and `landlock` never gives the command access to the new file. `bwrap` hides it once it appears, usually within a few milliseconds, and leaves no placeholder in your home directory. As with a replaced file, the command can read it in the moment before that, and fnox stops the command if the path, or a directory on the way to it, is created as a symlink, as some dotfile managers do.
 
 A hidden path can also be a symlink when the command starts, such as `~/.npmrc` linking to `~/dotfiles/npmrc`, or be reached through one, such as `~/.config` linking to `~/dotfiles/config`. The sandbox hides the file it leads to, and if something replaces the link with a file or directory, that is hidden as well. With `bwrap`, fnox stops the command if the link is changed to lead to something the sandbox doesn't hide, so switch dotfile generations between runs. To read a linked file in the sandbox, list either the link or its target in `sandbox_allow_read`.
 

@@ -49,7 +49,7 @@ Root on HOST, or anyone there who learns the session's password, can make the re
 
   Overrides `sandbox_backend` in `[proxy]`.
 
-  **Choices:** `bwrap`, `landlock`
+  **Choices:** `bwrap`, `landlock`, `syd`
 
 - **`-h --help`** — Print help
 

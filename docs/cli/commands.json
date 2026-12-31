@@ -4037,7 +4037,7 @@
                 "name": "sandbox",
                 "usage": "--sandbox",
                 "help": "Run the command in an OS sandbox whose only way out is the proxy",
-                "help_long": "Run the command in an OS sandbox whose only way out is the proxy\n\nAlso enabled by `sandbox = true` in `[proxy]`. Needs `bwrap` (or, with `--sandbox-backend landlock`, Linux 6.12 or later) on Linux, or `sandbox-exec` on macOS, and fails instead of running unsandboxed.",
+                "help_long": "Run the command in an OS sandbox whose only way out is the proxy\n\nAlso enabled by `sandbox = true` in `[proxy]`. Needs `bwrap` (or, with `--sandbox-backend`, Linux 6.12 or later or `syd`) on Linux, or `sandbox-exec` on macOS, and fails instead of running unsandboxed.",
                 "help_first_line": "Run the command in an OS sandbox whose only way out is the proxy",
                 "short": [],
                 "long": ["sandbox"],
@@ -4048,7 +4048,7 @@
                 "name": "sandbox-backend",
                 "usage": "--sandbox-backend <SANDBOX_BACKEND>",
                 "help": "Which Linux sandbox to use; implies `--sandbox`",
-                "help_long": "Which Linux sandbox to use; implies `--sandbox`\n\n`bwrap` (the default) needs unprivileged user namespaces. `landlock` works without them, as in a Docker container with the default seccomp profile, needs Linux 6.12 or later, and keeps the working directory read-only. Overrides `sandbox_backend` in `[proxy]`; ignored on macOS.",
+                "help_long": "Which Linux sandbox to use; implies `--sandbox`\n\n`bwrap` (the default) needs unprivileged user namespaces. `landlock` works without them, as in a Docker container with the default seccomp profile, needs Linux 6.12 or later, and keeps the working directory read-only. `syd` works without them too and keeps the working directory writable, but needs the `syd` program. Overrides `sandbox_backend` in `[proxy]`; ignored on macOS.",
                 "help_first_line": "Which Linux sandbox to use; implies `--sandbox`",
                 "short": [],
                 "long": ["sandbox-backend"],
@@ -4061,7 +4061,7 @@
                   "double_dash": "Optional",
                   "hide": false,
                   "choices": {
-                    "choices": ["bwrap", "landlock"],
+                    "choices": ["bwrap", "landlock", "syd"],
                     "details": [
                       {
                         "value": "bwrap",
@@ -4070,6 +4070,10 @@
                       {
                         "value": "landlock",
                         "help": "Landlock and a seccomp filter, with no namespaces. fnox makes each of the command's connections itself and refuses all but the proxy. Needs Landlock ABI 6 (Linux 6.12) on x86_64 or aarch64."
+                      },
+                      {
+                        "value": "syd",
+                        "help": "The installed Syd checks each of the command's system calls, with no namespaces. The working directory stays writable. Needs `syd` on PATH and Linux 5.19."
                       }
                     ]
                   }
@@ -4306,7 +4310,7 @@
                   "double_dash": "Optional",
                   "hide": false,
                   "choices": {
-                    "choices": ["bwrap", "landlock"],
+                    "choices": ["bwrap", "landlock", "syd"],
                     "details": [
                       {
                         "value": "bwrap",
@@ -4315,6 +4319,10 @@
                       {
                         "value": "landlock",
                         "help": "Landlock and a seccomp filter, with no namespaces. fnox makes each of the command's connections itself and refuses all but the proxy. Needs Landlock ABI 6 (Linux 6.12) on x86_64 or aarch64."
+                      },
+                      {
+                        "value": "syd",
+                        "help": "The installed Syd checks each of the command's system calls, with no namespaces. The working directory stays writable. Needs `syd` on PATH and Linux 5.19."
                       }
                     ]
                   }

@@ -22,7 +22,9 @@
 //! inside it to offer that socket to the child as an ordinary `127.0.0.1`
 //! proxy. Where user namespaces are unavailable, the `landlock` backend
 //! confines the child with Landlock and a seccomp filter instead, and keeps the
-//! working directory read-only (see [`landlock`]). macOS uses `sandbox-exec`
+//! working directory read-only (see [`landlock`]). The `syd` backend runs the
+//! child under the installed Syd, which needs no namespaces either and can keep
+//! the working directory writable (see [`syd`]). macOS uses `sandbox-exec`
 //! and lets the child reach the proxy's loopback port. Other platforms are not
 //! supported, and an unavailable sandbox is an error: the command is never run
 //! unsandboxed.
@@ -50,7 +52,11 @@ mod landlock;
 mod mount_point;
 mod named_files;
 #[cfg(target_os = "linux")]
+mod private_dir;
+#[cfg(target_os = "linux")]
 mod processes;
+#[cfg(target_os = "linux")]
+mod syd;
 #[cfg(target_os = "linux")]
 mod watch;
 #[cfg(target_os = "linux")]
@@ -1816,6 +1822,7 @@ enum Backend {
     },
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     Landlock(landlock::Confinement),
+    Syd(syd::Syd),
 }
 
 impl Sandbox {
@@ -1848,6 +1855,7 @@ impl Sandbox {
                         "the landlock sandbox is only supported on x86_64 and aarch64".to_string(),
                     ));
                 }
+                SandboxBackend::Syd => Backend::Syd(syd::Syd::prepare(&policy)?),
             };
             Ok(Self { policy, backend })
         }
@@ -1880,6 +1888,7 @@ impl Sandbox {
                 }
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 Backend::Landlock(_) => ProxyListener::Loopback,
+                Backend::Syd(_) => ProxyListener::Loopback,
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -1920,11 +1929,24 @@ impl Sandbox {
                     args: command[1..].iter().map(OsString::from).collect(),
                     proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
                     // The CA's own directory is hidden with the rest of /tmp.
-                    ca_path: confinement.place_ca(&proxy.ca)?,
+                    ca_path: confinement.dir().place_ca(&proxy.ca)?,
                     mount_points: Vec::new(),
                     protections: Protections::default(),
-                    env: confinement.env(),
+                    env: confinement.dir().env(),
                 }),
+                Backend::Syd(syd) => {
+                    let address = proxy.address.expect("a loopback proxy has an address");
+                    Ok(Launch {
+                        program: "syd".into(),
+                        args: syd.args(&self.policy, address.port(), command)?,
+                        proxy_url: proxy.proxy_url().expect("a loopback proxy has a proxy URL"),
+                        ca_path: syd.dir().place_ca(&proxy.ca)?,
+                        mount_points: Vec::new(),
+                        // Rules go by path, whatever file is there.
+                        protections: Protections::default(),
+                        env: syd.dir().env(),
+                    })
+                }
             }
         }
         #[cfg(target_os = "macos")]
@@ -1984,6 +2006,10 @@ impl Sandbox {
             };
             return confinement.apply(command, proxy);
         }
+        #[cfg(target_os = "linux")]
+        if let Backend::Syd(syd) = &self.backend {
+            return syd.apply(command.as_std_mut());
+        }
         let _ = (command, proxy);
         Ok(())
     }
@@ -1992,19 +2018,22 @@ impl Sandbox {
     /// `sandbox-exec` they end with the sandbox. An error if some could not
     /// be stopped.
     pub fn stop_remaining(&self) -> Result<()> {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        if let Backend::Landlock(_) = &self.backend {
-            let remaining = landlock::stop_remaining().map_err(|error| {
+        #[cfg(target_os = "linux")]
+        {
+            let name = match &self.backend {
+                Backend::Bwrap { .. } => return Ok(()),
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                Backend::Landlock(_) => SandboxBackend::Landlock,
+                Backend::Syd(_) => SandboxBackend::Syd,
+            };
+            let remaining = processes::stop_remaining().map_err(|error| {
                 FnoxError::Config(format!(
-                    "the landlock sandbox could not look for processes the command left behind: {error}"
+                    "the {name} sandbox could not look for processes the command left behind: {error}"
                 ))
             })?;
             if remaining > 0 {
                 return Err(FnoxError::Config(format!(
-                    "the landlock sandbox could not stop {remaining} processes the command left behind; they are still running"
+                    "the {name} sandbox could not stop {remaining} processes the command left behind; they are still running"
                 )));
             }
         }

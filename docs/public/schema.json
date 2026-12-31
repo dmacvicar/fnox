@@ -2703,12 +2703,12 @@
           "default": []
         },
         "sandbox": {
-          "description": "Run the command under `fnox proxy run` in an OS sandbox that leaves the\nproxy as its only way out and hides fnox's own credentials. Needs\n`bwrap` on Linux or `sandbox-exec` on macOS; `fnox proxy run` refuses\nto start without them rather than run unsandboxed.",
+          "description": "Run the command under `fnox proxy run` in an OS sandbox that leaves the\nproxy as its only way out and hides fnox's own credentials. Needs\n`bwrap` on Linux (or another `sandbox_backend`) or `sandbox-exec` on macOS; `fnox proxy run` refuses\nto start without them rather than run unsandboxed.",
           "type": "boolean",
           "default": false
         },
         "sandbox_backend": {
-          "description": "Which sandbox Linux uses: `bwrap` (the default) or `landlock`, for\nmachines that forbid the user namespaces `bwrap` needs, such as Docker\ncontainers with the default seccomp profile. The `landlock` sandbox\nleaves the working directory read-only. macOS always uses\n`sandbox-exec` and ignores this setting.",
+          "description": "Which sandbox Linux uses: `bwrap` (the default) or `landlock`, for\nmachines that forbid the user namespaces `bwrap` needs, such as Docker\ncontainers with the default seccomp profile. The `landlock` sandbox\nleaves the working directory read-only. `syd` needs no\nuser namespaces either and keeps the working directory writable, but\nneeds the `syd` program. macOS always uses `sandbox-exec` and ignores\nthis setting.",
           "anyOf": [
             {
               "$ref": "#/$defs/SandboxBackend"
@@ -2754,7 +2754,7 @@
           }
         },
         "sandbox_allow_loopback": {
-          "description": "Let the sandboxed command listen on a port and connect to it, as a\nlocal development server needs. The `bwrap` sandbox always allows\nthis on a loopback interface of its own. On macOS it also lets the\ncommand connect to every service on this machine, and `sandbox-exec`\ncannot stop other machines from connecting to what it listens on. The\n`landlock` sandbox does not support it.",
+          "description": "Let the sandboxed command listen on a port and connect to it, as a\nlocal development server needs. The `bwrap` sandbox always allows\nthis on a loopback interface of its own. On macOS it also lets the\ncommand connect to every service on this machine, and `sandbox-exec`\ncannot stop other machines from connecting to what it listens on. The\n`landlock` sandbox does not support it. The `syd` sandbox lets the\ncommand connect only to ports it listens on itself.",
           "type": "boolean"
         },
         "sandbox_allow_loopback_ports": {
@@ -2876,6 +2876,11 @@
           "description": "Landlock and a seccomp filter, with no namespaces. fnox makes each of\nthe command's connections itself and refuses all but the proxy. Needs\nLandlock ABI 6 (Linux 6.12) on x86_64 or aarch64.",
           "type": "string",
           "const": "landlock"
+        },
+        {
+          "description": "The installed Syd checks each of the command's system\ncalls, with no namespaces. The working directory stays writable. Needs\n`syd` on PATH and Linux 5.19.",
+          "type": "string",
+          "const": "syd"
         }
       ]
     },

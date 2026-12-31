@@ -37,7 +37,7 @@ The other machine needs:
 
 - **An SSH server you can log in to** with your usual `ssh` setup, which allows forwarding (`AllowStreamLocalForwarding`, on by default).
 - **fnox,** the same version as yours. It needs no config, provider, or key there. If `ssh` doesn't find it, which is common for tools installed in your home directory, pass its path: `--remote-fnox '~/.local/bin/fnox'`.
-- **The sandbox:** `bwrap` on Linux, or Linux 6.12 with `--sandbox-backend landlock`. macOS has what it needs. See [requirements](/guide/proxy#requirements).
+- **The sandbox:** `bwrap` on Linux, or Linux 6.12 with `--sandbox-backend landlock`, or `syd` with `--sandbox-backend syd`. macOS has what it needs. See [requirements](/guide/proxy#requirements).
 
 Both machines must run Linux or macOS. Copy your files there first; fnox doesn't.
 
